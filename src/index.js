@@ -68,11 +68,13 @@ async function aggiornamenti(req, nome) {
   const r = await fetch(SITO + (v ? `v${v[1]}/` : '') + nome, { headers: { 'Accept-Encoding': 'identity' } });
   if (!r.ok) return rispondi('Nessun dato', 502);
   if (!v) return new Response(await r.arrayBuffer(), { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-transform' } });
-  // la scheda vuole la lunghezza esatta, mai una risposta a blocchi
-  const n = Number(r.headers.get('Content-Length'));
-  if (!n) return rispondi('Lunghezza mancante', 502);
-  return new Response(r.body.pipeThrough(new FixedLengthStream(n)), {
-    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(n), 'Cache-Control': 'no-transform' },
+  // La scheda vuole la lunghezza esatta, mai una risposta a blocchi. A monte il file
+  // puo' arrivare compresso e senza lunghezza: lo si legge tutto (circa 6 MB) e poi
+  // si risponde, cosi' la misura e' sempre quella vera.
+  const corpo = await r.arrayBuffer();
+  if (new Uint8Array(corpo, 0, 1)[0] !== 0xe9) return rispondi('File non valido', 502);
+  return new Response(corpo, {
+    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(corpo.byteLength), 'Cache-Control': 'no-transform' },
   });
 }
 
