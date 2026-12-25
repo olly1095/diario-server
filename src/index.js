@@ -65,7 +65,9 @@ async function aggiornamenti(req, nome) {
   if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
   const v = /^app-([0-9.]{1,11})\.bin$/.exec(nome);
   if (!v && nome !== 'ota.txt') return rispondi('Nessun dato', 404);
-  const r = await fetch(SITO + (v ? `v${v[1]}/` : '') + nome, { headers: { 'Accept-Encoding': 'identity' } });
+  // L'elenco va letto sempre fresco: una copia in cache nasconderebbe la versione nuova.
+  const r = await fetch(SITO + (v ? `v${v[1]}/` : '') + nome + (v ? '' : `?t=${Date.now()}`),
+    { headers: { 'Accept-Encoding': 'identity' }, ...(v ? {} : { cf: { cacheTtl: 0 } }) });
   if (!r.ok) return rispondi('Nessun dato', 502);
   if (!v) return new Response(await r.arrayBuffer(), { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-transform' } });
   // La scheda vuole la lunghezza esatta, mai una risposta a blocchi. A monte il file
