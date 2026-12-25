@@ -45,11 +45,31 @@ async function ricordi(req, env, k, nome) {
   return v ? new Response(v, { headers: { ...CORS, 'Content-Type': 'image/jpeg' } }) : rispondi('Nessun dato', 404);
 }
 
+// Aggiornamenti del TamaPoke: stessi file pubblicati sul sito, serviti da qui
+// perche' la scheda raggiunge di sicuro questo server. Nessuna chiave: sono pubblici.
+const SITO = 'https://olly1095.github.io/Diario-tamapoke/installa/ota/';
+async function aggiornamenti(req, nome) {
+  if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
+  const v = /^app-([0-9.]{1,11})\.bin$/.exec(nome);
+  if (!v && nome !== 'ota.txt') return rispondi('Nessun dato', 404);
+  const r = await fetch(SITO + (v ? `v${v[1]}/` : '') + nome, { headers: { 'Accept-Encoding': 'identity' } });
+  if (!r.ok) return rispondi('Nessun dato', 502);
+  if (!v) return new Response(await r.arrayBuffer(), { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-transform' } });
+  // la scheda vuole la lunghezza esatta, mai una risposta a blocchi
+  const n = Number(r.headers.get('Content-Length'));
+  if (!n) return rispondi('Lunghezza mancante', 502);
+  return new Response(r.body.pipeThrough(new FixedLengthStream(n)), {
+    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(n), 'Cache-Control': 'no-transform' },
+  });
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return rispondi(null, 204);
     const via = new URL(req.url).pathname;
     const ric = /^\/ricordi(?:\/(\d{1,5}-\d{1,10}))?$/.exec(via);
+    const agg = /^\/ota\/([\w.-]{1,40})$/.exec(via);
+    if (agg) return aggiornamenti(req, agg[1]);
     if (via !== '/foto' && !ric) return rispondi('Diario TamaPoke', 200);
     const k = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '')?.[1];
     if (!k) return rispondi('Chiave mancante', 401);
