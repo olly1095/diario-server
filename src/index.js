@@ -1,7 +1,8 @@
-// Conserva l'ultima foto dei progressi inviata dal TamaPoke.
+// Conserva l'ultima foto dei progressi inviata dal TamaPoke e le istantanee.
 // PUT con la chiave di scrittura (la sa solo il TamaPoke); GET con la chiave di
 // lettura, che e' il suo SHA-256: chi legge non puo' scrivere.
 const LUNGHEZZA = 649;
+const MAX_JPEG = 400000;
 const SCADE = 180 * 86400; // sei mesi senza invii e la foto sparisce
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -13,19 +14,52 @@ const CORS = {
 };
 const rispondi = (testo, status) => new Response(testo, { status, headers: CORS });
 
+const chiaveLettura = async (k) => {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k));
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+// /ricordi                  GET: elenco    /ricordi/<id>-<ora>  GET: JPEG, PUT: dal TamaPoke
+async function ricordi(req, env, k, nome) {
+  if (req.method === 'PUT' && nome) {
+    const n = Number(req.headers.get('Content-Length'));
+    const d = /^(\d{1,4}),(\d{1,3}),(\d{1,10})$/.exec(req.headers.get('X-Dati') || '');
+    if (!d || !(n > 100 && n <= MAX_JPEG)) return rispondi('Dati non validi', 400);
+    const corpo = await req.arrayBuffer();
+    const b = new Uint8Array(corpo);
+    if (b.length > MAX_JPEG || b[0] !== 0xff || b[1] !== 0xd8) return rispondi('Dati non validi', 400);
+    const t = Date.now() - Number(d[3]) * 1000;
+    await env.DIARIO.put(`${await chiaveLettura(k)}:${nome}`, corpo, {
+      metadata: { sp: Number(d[1]), lv: Number(d[2]), t }, expirationTtl: SCADE,
+    });
+    return rispondi('ok', 201);
+  }
+  if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
+  if (!nome) {
+    const { keys } = await env.DIARIO.list({ prefix: `${k}:` });
+    return new Response(JSON.stringify(keys.map((x) => ({ k: x.name.slice(65), ...x.metadata }))), {
+      headers: { ...CORS, 'Content-Type': 'application/json' },
+    });
+  }
+  const v = await env.DIARIO.get(`${k}:${nome}`, 'arrayBuffer');
+  return v ? new Response(v, { headers: { ...CORS, 'Content-Type': 'image/jpeg' } }) : rispondi('Nessun dato', 404);
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return rispondi(null, 204);
-    if (new URL(req.url).pathname !== '/foto') return rispondi('Diario TamaPoke', 200);
+    const via = new URL(req.url).pathname;
+    const ric = /^\/ricordi(?:\/(\d{1,5}-\d{1,10}))?$/.exec(via);
+    if (via !== '/foto' && !ric) return rispondi('Diario TamaPoke', 200);
     const k = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '')?.[1];
     if (!k) return rispondi('Chiave mancante', 401);
 
+    if (ric) return ricordi(req, env, k, ric[1]);
     if (req.method === 'PUT') {
       if (Number(req.headers.get('Content-Length')) !== LUNGHEZZA) return rispondi('Dati non validi', 400);
       const corpo = await req.arrayBuffer();
       if (corpo.byteLength !== LUNGHEZZA) return rispondi('Dati non validi', 400);
-      const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k));
-      const lettura = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const lettura = await chiaveLettura(k);
       await env.DIARIO.put(lettura, corpo, { metadata: { t: Date.now() }, expirationTtl: SCADE });
       return rispondi('ok', 200);
     }
