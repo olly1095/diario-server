@@ -1,7 +1,7 @@
 // Conserva l'ultima foto dei progressi inviata dal TamaPoke e le istantanee.
 // PUT con la chiave di scrittura (la sa solo il TamaPoke); GET con la chiave di
 // lettura, che e' il suo SHA-256: chi legge non puo' scrivere.
-const LUNGHEZZE = [649, 887]; // senza e con gli strumenti
+const LUNGHEZZE = [649, 887, 943]; // progressi, + strumenti, + viaggi
 const MAX_JPEG = 400000;
 const SCADE = 180 * 86400; // sei mesi senza invii e la foto sparisce
 const CORS = {
