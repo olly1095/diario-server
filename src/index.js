@@ -45,6 +45,19 @@ async function ricordi(req, env, k, nome) {
   return v ? new Response(v, { headers: { ...CORS, 'Content-Type': 'image/jpeg' } }) : rispondi('Nessun dato', 404);
 }
 
+// Storico della batteria, un punto a ogni invio: [ora, carica %, 1 se col cavo].
+// La carica c'e' dal firmware 1.67.9 (byte 91 dello stato, bit 7 del byte 1).
+const PUNTI = 300;
+async function segnaBatteria(env, lettura, corpo) {
+  const b = new Uint8Array(corpo);
+  const v = /^1\.67\.(\d+)$/.exec(new TextDecoder().decode(b.slice(84, 91)).replace(/\0.*$/s, ''));
+  if (!v || Number(v[1]) < 9 || b[91] > 100) return;
+  const chiave = `b:${lettura}`;
+  const l = (await env.DIARIO.get(chiave, 'json')) || [];
+  l.push([Date.now(), b[91], b[1] & 128 ? 1 : 0]);
+  await env.DIARIO.put(chiave, JSON.stringify(l.slice(-PUNTI)), { expirationTtl: SCADE });
+}
+
 // Aggiornamenti del TamaPoke: stessi file pubblicati sul sito, serviti da qui
 // perche' la scheda raggiunge di sicuro questo server. Nessuna chiave: sono pubblici.
 const SITO = 'https://olly1095.github.io/Diario-tamapoke/installa/ota/';
@@ -70,17 +83,22 @@ export default {
     const ric = /^\/ricordi(?:\/(\d{1,5}-\d{1,10}))?$/.exec(via);
     const agg = /^\/ota\/([\w.-]{1,40})$/.exec(via);
     if (agg) return aggiornamenti(req, agg[1]);
-    if (via !== '/foto' && !ric) return rispondi('Diario TamaPoke', 200);
+    if (via !== '/foto' && via !== '/batteria' && !ric) return rispondi('Diario TamaPoke', 200);
     const k = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '')?.[1];
     if (!k) return rispondi('Chiave mancante', 401);
 
     if (ric) return ricordi(req, env, k, ric[1]);
+    if (via === '/batteria') {
+      if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
+      return new Response((await env.DIARIO.get(`b:${k}`)) || '[]', { headers: { ...CORS, 'Content-Type': 'application/json' } });
+    }
     if (req.method === 'PUT') {
       if (!LUNGHEZZE.includes(Number(req.headers.get('Content-Length')))) return rispondi('Dati non validi', 400);
       const corpo = await req.arrayBuffer();
       if (!LUNGHEZZE.includes(corpo.byteLength)) return rispondi('Dati non validi', 400);
       const lettura = await chiaveLettura(k);
       await env.DIARIO.put(lettura, corpo, { metadata: { t: Date.now() }, expirationTtl: SCADE });
+      await segnaBatteria(env, lettura, corpo).catch(() => {}); // mai bloccare i progressi
       return rispondi('ok', 200);
     }
     if (req.method === 'GET') {
