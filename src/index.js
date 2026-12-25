@@ -1,7 +1,7 @@
 // Conserva l'ultima foto dei progressi inviata dal TamaPoke e le istantanee.
 // PUT con la chiave di scrittura (la sa solo il TamaPoke); GET con la chiave di
 // lettura, che e' il suo SHA-256: chi legge non puo' scrivere.
-const LUNGHEZZA = 649;
+const LUNGHEZZE = [649, 887]; // senza e con gli strumenti
 const MAX_JPEG = 400000;
 const SCADE = 180 * 86400; // sei mesi senza invii e la foto sparisce
 const CORS = {
@@ -56,9 +56,9 @@ export default {
 
     if (ric) return ricordi(req, env, k, ric[1]);
     if (req.method === 'PUT') {
-      if (Number(req.headers.get('Content-Length')) !== LUNGHEZZA) return rispondi('Dati non validi', 400);
+      if (!LUNGHEZZE.includes(Number(req.headers.get('Content-Length')))) return rispondi('Dati non validi', 400);
       const corpo = await req.arrayBuffer();
-      if (corpo.byteLength !== LUNGHEZZA) return rispondi('Dati non validi', 400);
+      if (!LUNGHEZZE.includes(corpo.byteLength)) return rispondi('Dati non validi', 400);
       const lettura = await chiaveLettura(k);
       await env.DIARIO.put(lettura, corpo, { metadata: { t: Date.now() }, expirationTtl: SCADE });
       return rispondi('ok', 200);
