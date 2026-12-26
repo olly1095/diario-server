@@ -61,6 +61,23 @@ async function segnaBatteria(env, lettura, corpo) {
 // Aggiornamenti del TamaPoke: stessi file pubblicati sul sito, serviti da qui
 // perche' la scheda raggiunge di sicuro questo server. Nessuna chiave: sono pubblici.
 const SITO = 'https://olly1095.github.io/Diario-tamapoke/installa/ota/';
+// Appena pubblicata una versione, il sito puo' dare per minuti l'elenco vecchio. Ogni
+// versione ha anche l'elenco nella SUA cartella, un indirizzo mai chiesto prima: si
+// guarda li' se ne esiste una piu' nuova di quella annunciata.
+async function piuNuovo(t) {
+  const v = /^versao (\d+)\.(\d+)\.(\d+)$/m.exec(t);
+  if (!v) return t;
+  const n = Number(v[3]);
+  const provate = await Promise.all([5, 4, 3, 2, 1].map(async (k) => {
+    const ver = `${v[1]}.${v[2]}.${n + k}`;
+    try {
+      const r = await fetch(`${SITO}v${ver}/ota.txt`, { headers: { 'Accept-Encoding': 'identity' }, cf: { cacheTtl: 0 } });
+      const x = r.ok ? await r.text() : '';
+      return x.startsWith('TPOTA 1\n') && x.includes(`\nversao ${ver}\n`) && x.trimEnd().endsWith('fim') ? x : '';
+    } catch { return ''; }
+  }));
+  return provate.find(Boolean) || t;
+}
 async function aggiornamenti(req, nome) {
   if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
   const v = /^app-([0-9.]{1,11})\.bin$/.exec(nome);
@@ -69,7 +86,7 @@ async function aggiornamenti(req, nome) {
   const r = await fetch(SITO + (v ? `v${v[1]}/` : '') + nome + (v ? '' : `?t=${Date.now()}`),
     { headers: { 'Accept-Encoding': 'identity' }, ...(v ? {} : { cf: { cacheTtl: 0 } }) });
   if (!r.ok) return rispondi('Nessun dato', 502);
-  if (!v) return new Response(await r.arrayBuffer(), { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-transform' } });
+  if (!v) return new Response(await piuNuovo(await r.text()), { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-transform' } });
   // La scheda vuole la lunghezza esatta, mai una risposta a blocchi. A monte il file
   // puo' arrivare compresso e senza lunghezza: lo si legge tutto (circa 6 MB) e poi
   // si risponde, cosi' la misura e' sempre quella vera.
