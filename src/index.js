@@ -6,8 +6,8 @@ const MAX_JPEG = 400000;
 const SCADE = 180 * 86400; // sei mesi senza invii e la foto sparisce
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Allow-Headers': 'Authorization',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Diario',
   'Access-Control-Expose-Headers': 'X-Quando',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store',
@@ -80,6 +80,101 @@ async function aggiornamenti(req, nome) {
   });
 }
 
+// ---------- telecomando
+// Un oggetto per TamaPoke tiene la coda dei comandi: la scheda la chiede ogni pochi
+// secondi, l'app ci scrive. L'app usa una chiave a parte, nata sulla scheda dopo la
+// conferma col dito: qui ne arriva solo l'impronta, e la decide sempre la scheda.
+// Chi ha la sola chiave di lettura non puo' comandare niente.
+const VITA = 45 * 60000; // un comando non ritirato in 45 minuti scade
+const VIVO = 943;
+export class Telecomando {
+  constructor(stato) {
+    this.m = stato.storage;
+    this.app = 0; // ultima volta che l'app guardava
+    stato.blockConcurrencyWhile(async () => {
+      this.d = (await this.m.get('d')) || { h: '', id: 0, coda: [], esiti: [], visto: 0, ascolto: 0 };
+      this.vivo = (await this.m.get('vivo')) || null;
+      this.vt = (await this.m.get('vt')) || 0;
+    });
+    this.scritto = 0;
+  }
+  async salva() { this.scritto = Date.now(); await this.m.put('d', this.d); }
+  esito(id, r) {
+    const c = this.d.coda.find((x) => x.id === id);
+    if (!c) return false;
+    this.d.coda = this.d.coda.filter((x) => x !== c);
+    this.d.esiti = [...this.d.esiti, { ...c, r, q: Date.now() }].slice(-20);
+    return true;
+  }
+  scadi() {
+    let via = false;
+    for (const c of [...this.d.coda]) if (Date.now() - c.t > VITA) via = this.esito(c.id, 6) || via;
+    return via;
+  }
+  async fetch(req) {
+    const via = new URL(req.url).pathname, d = this.d, ora = Date.now();
+    let cambia = this.scadi();
+    if (via === '/scheda') {
+      const h = req.headers.get('X-Tel') || '';
+      if (!/^[0-9a-f]{64}$/.test(h)) return rispondi('Dati non validi', 400);
+      if (h !== d.h) { d.h = h; d.coda = []; d.esiti = []; cambia = true; }
+      for (const x of (req.headers.get('X-Esiti') || '').split(',')) {
+        const v = /^(\d{1,10}):(\d{1,2})$/.exec(x);
+        if (v) cambia = this.esito(Number(v[1]), Number(v[2])) || cambia;
+      }
+      const ascolto = req.headers.get('X-Ascolto') === '1' ? 1 : 0;
+      if (ascolto !== d.ascolto) { d.ascolto = ascolto; cambia = true; }
+      d.visto = ora;
+      const b = await req.arrayBuffer();
+      if (b.byteLength === VIVO) {
+        this.vivo = b; this.vt = ora;
+        await this.m.put({ vivo: b, vt: ora });
+      }
+      if (cambia || ora - this.scritto > 300000) await this.salva();
+      const righe = d.coda.slice(0, 4).map((c) => `${c.id} ${c.tipo} ${c.arg}\n`).join('');
+      return new Response(`1 ${ora - this.app < 9000 ? 1 : 0}\n${righe}`, { headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store, no-transform' } });
+    }
+    // da qui in poi: l'app
+    if (!d.h) return rispondi('Il TamaPoke non si e\' ancora collegato', 409);
+    if (req.headers.get('X-Impronta') !== d.h) return rispondi('Telecomando non abbinato', 403);
+    this.app = ora;
+    if (req.method === 'POST') {
+      const c = await req.json().catch(() => null);
+      const ok = (n, a) => Number.isInteger(n) && n >= 0 && n <= a;
+      if (!c || !ok(c.tipo, 99) || !ok(c.arg, 65535)) return rispondi('Dati non validi', 400);
+      if (d.coda.length >= 10) return rispondi('Troppi comandi in attesa', 429);
+      d.id = Math.max(d.id + 1, Math.floor(ora / 1000));
+      d.coda.push({ id: d.id, tipo: c.tipo, arg: c.arg, t: ora });
+      cambia = true;
+    } else if (req.method === 'DELETE') { d.coda = []; cambia = true; }
+    if (cambia) await this.salva();
+    let vivo = '';
+    if (this.vivo) for (const x of new Uint8Array(this.vivo)) vivo += String.fromCharCode(x);
+    return new Response(JSON.stringify({ ora, visto: d.visto, ascolto: d.ascolto, coda: d.coda, esiti: d.esiti, ultimo: d.id, vt: this.vt, vivo: btoa(vivo) }), {
+      headers: { ...CORS, 'Content-Type': 'application/json' },
+    });
+  }
+}
+
+async function telecomando(req, env, k, via) {
+  if (!env.TELECOMANDO) return rispondi('Telecomando non attivo sul server', 501);
+  let diario, h = {};
+  if (via === '/scheda') {
+    if (req.method !== 'POST') return rispondi('Metodo non ammesso', 405);
+    if (Number(req.headers.get('Content-Length') || 0) > 2000) return rispondi('Dati non validi', 400);
+    diario = await chiaveLettura(k);
+    for (const n of ['X-Tel', 'X-Esiti', 'X-Ascolto']) if (req.headers.get(n)) h[n] = req.headers.get(n);
+  } else {
+    if (!['GET', 'POST', 'DELETE'].includes(req.method)) return rispondi('Metodo non ammesso', 405);
+    if (Number(req.headers.get('Content-Length') || 0) > 200) return rispondi('Dati non validi', 400);
+    diario = req.headers.get('X-Diario') || '';
+    if (!/^[0-9a-f]{64}$/.test(diario)) return rispondi('Dati non validi', 400);
+    h['X-Impronta'] = await chiaveLettura(k);
+  }
+  const corpo = req.method === 'POST' ? await req.arrayBuffer() : undefined;
+  return env.TELECOMANDO.get(env.TELECOMANDO.idFromName(diario)).fetch('https://t' + via, { method: req.method, headers: h, body: corpo });
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return rispondi(null, 204);
@@ -87,10 +182,11 @@ export default {
     const ric = /^\/ricordi(?:\/(\d{1,5}-\d{1,10}))?$/.exec(via);
     const agg = /^\/ota\/([\w.-]{1,40})$/.exec(via);
     if (agg) return aggiornamenti(req, agg[1]);
-    if (via !== '/foto' && via !== '/batteria' && !ric) return rispondi('Diario TamaPoke', 200);
+    if (via !== '/foto' && via !== '/batteria' && via !== '/scheda' && via !== '/telecomando' && !ric) return rispondi('Diario TamaPoke', 200);
     const k = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '')?.[1];
     if (!k) return rispondi('Chiave mancante', 401);
 
+    if (via === '/scheda' || via === '/telecomando') return telecomando(req, env, k, via);
     if (ric) return ricordi(req, env, k, ric[1]);
     if (via === '/batteria') {
       if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);

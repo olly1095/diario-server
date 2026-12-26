@@ -2,5 +2,7 @@
   "name": "diario-server",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
-  "kv_namespaces": [{ "binding": "DIARIO","id": "45d9825c547040e981ae1829f4de0314" }]
+  "kv_namespaces": [{ "binding": "DIARIO","id": "45d9825c547040e981ae1829f4de0314" }],
+  "durable_objects": { "bindings": [{ "name": "TELECOMANDO", "class_name": "Telecomando" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Telecomando"] }]
 }
