@@ -86,7 +86,7 @@ async function aggiornamenti(req, nome) {
 // conferma col dito: qui ne arriva solo l'impronta, e la decide sempre la scheda.
 // Chi ha la sola chiave di lettura non puo' comandare niente.
 const VITA = 45 * 60000; // un comando non ritirato in 45 minuti scade
-const VIVO = 943;
+const VIVO = [943, 1479]; // progressi, e da 1.67.13 anche la lotta in corso
 export class Telecomando {
   constructor(stato) {
     this.m = stato.storage;
@@ -126,9 +126,10 @@ export class Telecomando {
       if (ascolto !== d.ascolto) { d.ascolto = ascolto; cambia = true; }
       d.visto = ora;
       const b = await req.arrayBuffer();
-      if (b.byteLength === VIVO) {
+      if (VIVO.includes(b.byteLength)) {
         this.vivo = b; this.vt = ora;
-        await this.m.put({ vivo: b, vt: ora });
+        // dal vivo arriva piu' volte al secondo: sul disco basta ogni tanto
+        if (ora - (this.vs || 0) > 20000) { this.vs = ora; await this.m.put({ vivo: b, vt: ora }); }
       }
       if (cambia || ora - this.scritto > 300000) await this.salva();
       const righe = d.coda.slice(0, 4).map((c) => `${c.id} ${c.tipo} ${c.arg}\n`).join('');
