@@ -130,6 +130,7 @@ export class Telecomando {
   }
   async fetch(req) {
     const via = new URL(req.url).pathname, d = this.d, ora = Date.now();
+    if (via === '/recupero') return Response.json(this.vivo ? { vt: this.vt, vivo: base64(this.vivo) } : {});
     let cambia = this.scadi();
     if (via === '/scheda') {
       const h = req.headers.get('X-Tel') || '';
@@ -174,6 +175,31 @@ export class Telecomando {
   }
 }
 
+// Recupero dopo una cancellazione: ogni configurazione ha una chiave nuova, quindi i
+// progressi di prima sono ancora qui sotto quella vecchia. Li rende, senza le chiavi, a
+// chi ha gia' una chiave di lettura valida su questo server. Si spegne da solo.
+const RECUPERO_FINO = Date.UTC(2026, 11, 30);
+const base64 = (b) => { let s = ''; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s); };
+async function recupero(req, env, k) {
+  if (Date.now() > RECUPERO_FINO) return rispondi('Recupero non attivo', 410);
+  if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
+  if (!(await env.DIARIO.getWithMetadata(k, 'arrayBuffer')).value) return rispondi('Chiave non valida', 403);
+  const { keys } = await env.DIARIO.list({ limit: 1000 });
+  const nomi = keys.filter((x) => /^[0-9a-f]{64}$/.test(x.name)).sort((a, b) => (b.metadata?.t || 0) - (a.metadata?.t || 0)).slice(0, 12);
+  const l = [];
+  for (const x of nomi) {
+    const v = await env.DIARIO.get(x.name, 'arrayBuffer');
+    if (!v) continue;
+    const o = { attuale: x.name === k, t: x.metadata?.t || 0, dati: base64(v) };
+    try { // l'ultimo stato arrivato col telecomando, se c'e'
+      const r = await env.TELECOMANDO.get(env.TELECOMANDO.idFromName(x.name)).fetch('https://t/recupero');
+      if (r.ok) Object.assign(o, await r.json());
+    } catch {}
+    l.push(o);
+  }
+  return new Response(JSON.stringify(l), { headers: { ...CORS, 'Content-Type': 'application/json' } });
+}
+
 async function telecomando(req, env, k, via) {
   if (!env.TELECOMANDO) return rispondi('Telecomando non attivo sul server', 501);
   let diario, h = {};
@@ -200,11 +226,12 @@ export default {
     const ric = /^\/ricordi(?:\/(\d{1,5}-\d{1,10}))?$/.exec(via);
     const agg = /^\/ota\/([\w.-]{1,40})$/.exec(via);
     if (agg) return aggiornamenti(req, agg[1]);
-    if (via !== '/foto' && via !== '/batteria' && via !== '/scheda' && via !== '/telecomando' && !ric) return rispondi('Diario TamaPoke', 200);
+    if (via !== '/foto' && via !== '/batteria' && via !== '/scheda' && via !== '/telecomando' && via !== '/recupero' && !ric) return rispondi('Diario TamaPoke', 200);
     const k = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '')?.[1];
     if (!k) return rispondi('Chiave mancante', 401);
 
     if (via === '/scheda' || via === '/telecomando') return telecomando(req, env, k, via);
+    if (via === '/recupero') return recupero(req, env, k);
     if (ric) return ricordi(req, env, k, ric[1]);
     if (via === '/batteria') {
       if (req.method !== 'GET') return rispondi('Metodo non ammesso', 405);
